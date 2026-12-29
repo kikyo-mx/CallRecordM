@@ -44,7 +44,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun dispatch(call: MethodCall, result: MethodChannel.Result) {
-        if (call.method in setOf("policy", "profile", "switch", "forget", "enable", "schedule", "restore")) Tasks.revision.incrementAndGet()
+        if (call.method in setOf("policy", "group", "profile", "switch", "forget", "enable", "schedule", "restore")) Tasks.revision.incrementAndGet()
         Tasks.queue.execute {
             try {
                 val library = Library(applicationContext)
@@ -57,7 +57,10 @@ class MainActivity : FlutterActivity() {
                         call.argument<List<String>>("retain")!!.toSet(),
                         call.argument<Int>("days")!!,
                     ))
-                    "groups" -> library.saveGroups(call.arguments<Map<String, List<String>>>()!!)
+                    "group" -> library.editGroup(
+                        call.argument("previous"), call.argument("name"),
+                        call.argument<String>("mode")!!, call.argument<Map<String, String>>("members")!!,
+                    )
                     "profile" -> library.saveProfile(call.argument<String>("name")!!,
                         call.argument<String>("path")!!, call.argument<String>("pattern")!!)
                     "switch", "forget" -> library.switchProfile(call.arguments as String, call.method == "forget")

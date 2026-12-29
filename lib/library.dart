@@ -50,6 +50,24 @@ class Audio {
   };
 }
 
+enum GroupMode {
+  none,
+  retain,
+  remove;
+
+  String label(Strings t) => switch (this) {
+    none => t.neutral,
+    retain => t.archive,
+    remove => t.selected,
+  };
+
+  String hint(Strings t) => switch (this) {
+    none => t.groupNoneHint,
+    retain => t.groupRetainHint,
+    remove => t.groupDeleteHint,
+  };
+}
+
 class Library {
   Library(this.data)
     : people = {
@@ -60,6 +78,12 @@ class Library {
       groups = (data['groups'] as Data).map(
         (k, v) => MapEntry(k as String, strings(v)),
       ),
+      groupModes = ((data['groupModes'] as Data?) ?? const {}).map(
+        (k, v) => MapEntry(k as String, GroupMode.values.byName(v as String)),
+      ),
+      staleGroups = strings(data['staleGroups'] ?? const []),
+      effectiveRemove = strings(data['effectiveRemove'] ?? data['remove']),
+      effectiveRetain = strings(data['effectiveRetain'] ?? data['retain']),
       remove = strings(data['remove']),
       retain = strings(data['retain']);
 
@@ -67,7 +91,26 @@ class Library {
   final Map<String, Person> people;
   final Map<String, Set<String>> groups;
   final List<Audio> files;
-  final Set<String> remove, retain;
+  final Set<String> remove,
+      retain,
+      effectiveRemove,
+      effectiveRetain,
+      staleGroups;
+  final Map<String, GroupMode> groupModes;
+  GroupMode mode(String? name) => groupModes[name] ?? GroupMode.none;
+  late final inherited = <String, GroupMode>{
+    for (final kind in [GroupMode.remove, GroupMode.retain])
+      for (final entry in groups.entries)
+        if (mode(entry.key) == kind)
+          for (final id in entry.value) id: kind,
+  };
+  String countLabel(Strings t, GroupMode kind) {
+    final n = kind == GroupMode.retain
+        ? effectiveRetain.length
+        : effectiveRemove.length;
+    return groupModes.containsValue(kind) ? t.groupTotal(n) : t.peopleCount(n);
+  }
+
   int get days => data['days'] as int;
   bool get enabled => data['enabled'] == true;
   bool get changed => data['changed'] == true;
@@ -113,6 +156,7 @@ Future<bool> confirm(
     await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
+        scrollable: true,
         title: Text(title),
         content: Text(message),
         actions: [
@@ -128,6 +172,19 @@ Future<bool> confirm(
       ),
     ) ??
     false;
+
+class FieldLabel extends StatelessWidget {
+  const FieldLabel(this.text, {super.key});
+  final String text;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 8, left: 4),
+    child: Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: Text(text, style: Theme.of(context).textTheme.titleSmall),
+    ),
+  );
+}
 
 class Panel extends StatelessWidget {
   const Panel({super.key, required this.children});
@@ -175,13 +232,7 @@ class AudioRow extends StatelessWidget {
       ),
       title: Row(
         children: [
-          Expanded(
-            child: Text(
-              owner?.name ?? audio.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
+          Expanded(child: Text(owner?.name ?? audio.name, softWrap: true)),
           const SizedBox(width: 6),
           Text(
             audio.label(context.t),

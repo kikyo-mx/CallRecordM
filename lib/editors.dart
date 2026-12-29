@@ -3,6 +3,8 @@ import 'package:flutter/services.dart';
 
 import 'library.dart';
 
+typedef PeopleResult = ({String name, Set<String> chosen, GroupMode mode});
+
 class PeopleEditor extends StatefulWidget {
   const PeopleEditor(this.library, this.mode, {super.key, this.group});
   final Library library;
@@ -17,9 +19,10 @@ class _PeopleEditorState extends State<PeopleEditor> {
   Library get lib => widget.library;
   bool get grouping => widget.mode == 'group';
   bool get whitelist => widget.mode == 'retain';
+  late GroupMode mode = lib.mode(widget.group);
   late String name = widget.group ?? '';
   late final chosen = grouping
-      ? {...?lib.groups[widget.group]}
+      ? ({...?lib.groups[widget.group]}..retainWhere(lib.people.containsKey))
       : (whitelist ? lib.retain : lib.remove).intersection(
           lib.people.values.map((e) => e.key).toSet(),
         );
@@ -27,7 +30,7 @@ class _PeopleEditorState extends State<PeopleEditor> {
   String? filter;
   bool selectedOnly = false;
 
-  void save() {
+  Future<void> save() async {
     final t = context.t;
     if (grouping) {
       if (name.trim().isEmpty) return notice(context, t.invalidName);
@@ -35,7 +38,16 @@ class _PeopleEditorState extends State<PeopleEditor> {
         return notice(context, t.duplicate);
       }
     }
-    Navigator.pop(context, (name.trim(), chosen));
+    if (grouping &&
+        lib.mode(widget.group) == GroupMode.retain &&
+        (mode != GroupMode.retain ||
+            !chosen.containsAll(lib.groups[widget.group]!))) {
+      if (!await confirm(context, t.groupSave, t.changedProtection, t.save) ||
+          !mounted) {
+        return;
+      }
+    }
+    Navigator.pop(context, (name: name.trim(), chosen: chosen, mode: mode));
   }
 
   @override
@@ -51,12 +63,15 @@ class _PeopleEditorState extends State<PeopleEditor> {
         .toList();
     return Scaffold(
       appBar: AppBar(
-        title: Text(
-          grouping
-              ? t.members
-              : whitelist
-              ? t.whitelist
-              : t.selected,
+        title: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            grouping
+                ? (widget.group == null ? t.newGroup : t.editGroup)
+                : whitelist
+                ? t.whitelist
+                : t.selected,
+          ),
         ),
         actions: [TextButton(onPressed: save, child: Text(t.save))],
       ),
@@ -66,17 +81,55 @@ class _PeopleEditorState extends State<PeopleEditor> {
           slivers: [
             SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                 child: Column(
                   children: [
-                    if (grouping)
+                    if (grouping) ...[
+                      FieldLabel(t.groupName),
                       TextFormField(
                         initialValue: name,
                         maxLength: 30,
                         onChanged: (v) => name = v,
-                        decoration: InputDecoration(labelText: t.groupName),
+                        decoration: InputDecoration(hintText: t.nameHint),
                       ),
-                    if (!grouping) Text(whitelist ? t.protectHint : t.locked),
+                      FieldLabel(t.groupPolicy),
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: [
+                            for (final option in GroupMode.values)
+                              ChoiceChip(
+                                label: Text(option.label(t)),
+                                selected: mode == option,
+                                onSelected: (_) =>
+                                    setState(() => mode = option),
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: Text(
+                          mode.hint(t),
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      if (lib.staleGroups.contains(widget.group))
+                        Text(
+                          t.reviewGroup,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
+                      const SizedBox(height: 18),
+                      FieldLabel(t.members),
+                    ] else ...[
+                      Text(whitelist ? t.protectHint : t.locked),
+                      if (lib.inherited.isNotEmpty) Text(t.personalHint),
+                    ],
                     const SizedBox(height: 8),
                     TextField(
                       onChanged: (v) => setState(() => query = v.trim()),
@@ -85,6 +138,7 @@ class _PeopleEditorState extends State<PeopleEditor> {
                         hintText: t.searchContacts,
                       ),
                     ),
+                    const SizedBox(height: 8),
                     Row(
                       children: [
                         Expanded(child: Text(t.numberSelected(chosen.length))),
@@ -96,10 +150,9 @@ class _PeopleEditorState extends State<PeopleEditor> {
                       ],
                     ),
                     if (!grouping && lib.groups.isNotEmpty)
-                      SizedBox(
-                        height: 44,
-                        child: ListView(
-                          scrollDirection: Axis.horizontal,
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
                           children: [
                             for (final key in lib.groups.keys)
                               Padding(
@@ -126,8 +179,27 @@ class _PeopleEditorState extends State<PeopleEditor> {
                 itemBuilder: (context, index) {
                   final p = people[index];
                   final key = grouping ? p.id : p.key;
+                  final inherited = lib.inherited[p.id];
                   final locked =
-                      !grouping && !whitelist && lib.retain.contains(key);
+                      !grouping &&
+                      !whitelist &&
+                      lib.effectiveRetain.contains(key) &&
+                      !chosen.contains(key);
+                  final details = [
+                    if (p.name != p.numbers) p.numbers,
+                    if (!grouping && inherited != null)
+                      t.groupSource(inherited.label(t)),
+                    if (grouping &&
+                        mode == GroupMode.remove &&
+                        (lib.retain.contains(p.key) ||
+                            lib.groups.entries.any(
+                              (e) =>
+                                  e.key != widget.group &&
+                                  lib.mode(e.key) == GroupMode.retain &&
+                                  e.value.contains(p.id),
+                            )))
+                      t.archive,
+                  ];
                   return CheckboxListTile(
                     value: chosen.contains(key),
                     onChanged: locked
@@ -140,7 +212,7 @@ class _PeopleEditorState extends State<PeopleEditor> {
                             }
                           }),
                     title: Text(p.name),
-                    subtitle: Text(p.numbers),
+                    subtitle: details.isEmpty ? null : Text(details.join('\n')),
                     secondary: locked
                         ? const Icon(Icons.shield_outlined)
                         : null,
@@ -216,16 +288,22 @@ class _ProfileEditorState extends State<ProfileEditor> {
   Widget build(BuildContext context) {
     final t = context.t;
     return Scaffold(
-      appBar: AppBar(title: Text(widget.copy ? t.newConfig : t.viewProfile)),
+      appBar: AppBar(
+        title: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(widget.copy ? t.newConfig : t.viewProfile),
+        ),
+      ),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            FieldLabel(t.configName),
             TextFormField(
               initialValue: name,
               enabled: widget.copy,
               onChanged: (v) => name = v,
-              decoration: InputDecoration(labelText: t.configName),
+
               maxLength: 40,
             ),
             Panel(
@@ -238,6 +316,7 @@ class _ProfileEditorState extends State<ProfileEditor> {
                 ),
               ],
             ),
+            FieldLabel(t.regex),
             TextFormField(
               initialValue: pattern,
               onChanged: (v) => pattern = v,
@@ -245,7 +324,6 @@ class _ProfileEditorState extends State<ProfileEditor> {
               enableSuggestions: false,
               minLines: 3,
               maxLines: 7,
-              decoration: InputDecoration(labelText: t.regex),
             ),
             const SizedBox(height: 12),
             Text(t.regexHelp),
@@ -291,7 +369,7 @@ class Preview extends StatelessWidget {
                         ListTile(
                           title: Text(lib.summary(t)),
                           subtitle: Text(
-                            '${lib.path}\n${t.ruleSummary(lib.remove.length, lib.retain.length)}\n${t.age} · ${lib.days == 0 ? t.off : t.days(lib.days)}',
+                            '${lib.path}\n${t.ruleSummary(lib.effectiveRemove.length, lib.effectiveRetain.length)}\n${t.age} · ${lib.days == 0 ? t.off : t.days(lib.days)}',
                           ),
                         ),
                         Padding(

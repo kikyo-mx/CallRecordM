@@ -138,6 +138,134 @@ void main() {
     expect(rows.last.onChanged, isNull);
   });
 
+  testWidgets('edit a legacy group without changing individual rules', (
+    tester,
+  ) async {
+    await open(tester, '联系人');
+    await tester.tap(find.text('示例组').first);
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '不设策略'))
+          .selected,
+      isTrue,
+    );
+    await tester.enterText(find.byType(TextFormField), '家人');
+    await tester.tap(find.text('永久保留').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(calls.last.method, 'group');
+    expect(calls.last.arguments, {
+      'previous': '示例组',
+      'name': '家人',
+      'mode': 'retain',
+      'members': {'a': 'key-a'},
+    });
+    expect(calls.where((c) => c.method == 'policy'), isEmpty);
+  });
+
+  testWidgets('group-only removal is included in preview and enabling', (
+    tester,
+  ) async {
+    data.addAll({
+      'groupModes': {'示例组': 'remove'},
+      'remove': [],
+      'retain': [],
+      'days': 0,
+      'effectiveRemove': ['key-a'],
+      'effectiveRetain': [],
+    });
+    await open(tester, '清理规则');
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+    expect(find.text('处理预览'), findsOneWidget);
+    expect(find.textContaining('指定删除 1 人 · 永久保留 0 人'), findsOneWidget);
+    expect(calls.where((c) => c.method == 'enable'), isEmpty);
+    await tester.tap(find.text('开启自动清理'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '开启自动清理').last);
+    await tester.pumpAndSettle();
+    expect(calls.last.method, 'enable');
+    expect(calls.last.arguments, isTrue);
+  });
+
+  testWidgets('cancelling removal of group protection does not save', (
+    tester,
+  ) async {
+    data['groupModes'] = {'示例组': 'retain'};
+    await open(tester, '联系人');
+    await tester.tap(find.text('示例组').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, '指定删除'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(calls.where((c) => c.method == 'group'), isEmpty);
+    expect(find.text('编辑分组'), findsOneWidget);
+  });
+
+  void smallScreen(WidgetTester tester) {
+    tester.view.physicalSize = const Size(320, 620);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+  }
+
+  testWidgets('large group label clears the field and choices wrap', (
+    tester,
+  ) async {
+    smallScreen(tester);
+    await open(tester, '联系人');
+    final group = find.text('示例组').first;
+    await tester.ensureVisible(group);
+    await tester.pumpAndSettle();
+    await tester.tap(group);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getBottomLeft(find.text('分组名称')).dy,
+      lessThan(tester.getTopLeft(find.byType(TextFormField)).dy),
+    );
+    for (final option in ['不设策略', '永久保留', '指定删除']) {
+      final box = tester.getRect(find.widgetWithText(ChoiceChip, option));
+      expect(box.left, greaterThanOrEqualTo(0));
+      expect(box.right, lessThanOrEqualTo(320));
+    }
+    await tester.showKeyboard(find.byType(TextField).first);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('expiry label stays above focused field on narrow screens', (
+    tester,
+  ) async {
+    smallScreen(tester);
+    await open(tester, '清理规则');
+    await tester.scrollUntilVisible(
+      find.text('超期清理'),
+      230,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('超期清理'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getBottomLeft(find.text('保留天数（填 0 关闭）')).dy,
+      lessThan(tester.getTopLeft(find.byType(TextFormField)).dy),
+    );
+    await tester.enterText(find.byType(TextFormField), '');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(find.text('请输入 0 至 36500 的整数'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('recover from failed scan', (tester) async {
     binding.defaultBinaryMessenger.setMockMethodCallHandler(bridge, (
       call,

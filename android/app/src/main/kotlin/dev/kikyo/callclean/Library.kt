@@ -38,19 +38,40 @@ class Library(private val context: Context) {
         if (running) setEnabled(true)
     }
 
-    private fun groups(): Map<String, List<String>> {
+    private val groups by lazy {
         val json = JSONObject(prefs.getString("groups", "{}")!!)
-        return json.keys().asSequence().associateWith { key ->
-            val ids = json.getJSONArray(key)
-            List(ids.length()) { ids.getString(it) }
-        }
+        fun values(array: JSONArray) = List(array.length()) { array.getString(it) }.toSet()
+        json.keys().asSequence().associateWith { key ->
+            val item = json.get(key)
+            if (item is JSONArray) ContactGroup(values(item)) else {
+                val group = json.getJSONObject(key)
+                ContactGroup(values(group.getJSONArray("ids")), group.getString("mode"),
+                    values(group.getJSONArray("keys")))
+            }
+        }.toMutableMap()
     }
 
-    fun saveGroups(groups: Map<String, List<String>>) {
+    fun editGroup(previous: String?, name: String?, mode: String, members: Map<String, String>) {
+        require(previous == null || previous in groups)
+        val old = groups[previous]
+        val replacement = if (name == null) {
+            require(old != null)
+            null
+        } else {
+            require(name.isNotBlank() && (name == previous || name !in groups))
+            val people = context.readPeople().associate { it.id to it.selectionKey }
+            require(members.all { (id, key) -> people[id] == key })
+            ContactGroup(members.keys, mode, if (mode == "none") emptySet() else members.values.toSet())
+        }
+        if (old != replacement && (old?.mode == "retain" || old?.mode == "remove" || mode != "none")) {
+            setEnabled(false)
+        }
+        if (previous != null) groups.remove(previous)
+        if (replacement != null) groups[checkNotNull(name)] = replacement
         val json = JSONObject()
-        groups.forEach { (name, ids) ->
-            require(name.isNotBlank())
-            json.put(name, JSONArray(ids))
+        groups.forEach { (label, group) ->
+            json.put(label, JSONObject().put("ids", JSONArray(group.ids))
+                .put("mode", group.mode).put("keys", JSONArray(group.keys)))
         }
         check(prefs.edit().putString("groups", json.toString()).commit())
     }
@@ -62,7 +83,8 @@ class Library(private val context: Context) {
     private val profile get() = profiles.getJSONObject(active)
     val path get() = profile.getString("path")
     private val pattern get() = profile.getString("pattern")
-    private val policy get() = Policy(
+    private val policy get() = personal.including(groups.values)
+    private val personal get() = Policy(
         prefs.getStringSet("remove", null).orEmpty(),
         prefs.getStringSet("retain", null).orEmpty(),
         prefs.getInt("days", 0),
@@ -138,7 +160,9 @@ class Library(private val context: Context) {
         val files = runCatching { if (storage.authorized) storage.files() else emptyList() }
         val folder = files.isSuccess && storage.authorized
         val archived = runCatching { if (folder) storage.archived() else emptyList() }
-        val state = policy
+        val direct = personal
+        val state = direct.including(groups.values)
+        val validKeys = contacts.map { it.selectionKey }.toSet()
         val changed = !state.valid(contacts)
         if (enabled && (!access || !folder || changed || backup.interrupted ||
                 (scheduler.getPendingJob(JOB_ID) == null && scheduler.getPendingJob(JOB_ID + 1) == null))) {
@@ -155,8 +179,11 @@ class Library(private val context: Context) {
             "enabled" to enabled, "changed" to (access && changed),
             "active" to active, "default" to DEFAULT, "path" to path, "pattern" to pattern,
             "profiles" to profiles.keys().asSequence().toList(),
-            "remove" to state.remove.toList(), "retain" to state.retain.toList(), "days" to state.days,
-            "groups" to groups(),
+            "remove" to direct.remove.toList(), "retain" to direct.retain.toList(), "days" to state.days,
+            "effectiveRemove" to state.remove.toList(), "effectiveRetain" to state.retain.toList(),
+            "groups" to groups.mapValues { it.value.ids.toList() },
+            "groupModes" to groups.mapValues { it.value.mode },
+            "staleGroups" to groups.filterValues { !validKeys.containsAll(it.keys) }.keys.toList(),
             "people" to contacts.map {
                 mapOf("id" to it.id, "name" to it.name, "numbers" to it.numbers.toList(), "key" to it.selectionKey)
             },

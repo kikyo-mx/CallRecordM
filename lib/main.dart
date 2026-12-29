@@ -22,7 +22,7 @@ class App extends StatelessWidget {
       appBarTheme: AppBarTheme(
         backgroundColor: colors.surfaceContainerLow,
         scrolledUnderElevation: 0,
-        titleTextStyle: TextStyle(
+        titleTextStyle: Typography.material2021().black.titleLarge!.copyWith(
           color: colors.onSurface,
           fontSize: 24,
           fontWeight: FontWeight.w700,
@@ -37,7 +37,7 @@ class App extends StatelessWidget {
         ),
       ),
       filledButtonTheme: const FilledButtonThemeData(
-        style: ButtonStyle(minimumSize: WidgetStatePropertyAll(Size(180, 48))),
+        style: ButtonStyle(minimumSize: WidgetStatePropertyAll(Size(72, 48))),
       ),
     );
   }
@@ -170,8 +170,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (mounted && result != null) accept(result);
   }
 
-  Future<void> updateGroups(Map<String, Set<String>> groups) async {
-    await load('groups', groups.map((k, v) => MapEntry(k, v.toList())));
+  Future<void> editGroup(String? previous, [PeopleResult? result]) async {
+    final running = lib.enabled;
+    final saved = await load('group', {
+      'previous': previous,
+      'name': result?.name,
+      'mode': (result?.mode ?? GroupMode.none).name,
+      'members': {
+        for (final id in result?.chosen ?? const <String>{})
+          id: lib.people[id]!.key,
+      },
+    });
+    if (saved && mounted && running && !lib.enabled) {
+      notice(context, t.groupPaused);
+    }
   }
 
   Future<void> policy({
@@ -198,19 +210,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Future<void> people(String mode, [String? name]) async {
     if (!lib.contacts) return permission(true);
-    final result = await Navigator.push<(String, Set<String>)>(
+    final result = await Navigator.push<PeopleResult>(
       context,
       MaterialPageRoute(builder: (_) => PeopleEditor(lib, mode, group: name)),
     );
     if (!mounted || result == null) return;
     if (mode == 'group') {
-      final updated = {...lib.groups}..remove(name);
-      updated[result.$1] = result.$2;
-      await updateGroups(updated);
+      await editGroup(name, result);
     } else {
       await policy(
-        remove: mode == 'remove' ? result.$2 : null,
-        retain: mode == 'retain' ? result.$2 : null,
+        remove: mode == 'remove' ? result.chosen : null,
+        retain: mode == 'retain' ? result.chosen : null,
       );
     }
   }
@@ -229,11 +239,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             children: [
               Text(t.ageHelp),
               const SizedBox(height: 16),
+              FieldLabel(t.dayInput),
               TextFormField(
                 initialValue: '$days',
                 autofocus: true,
                 keyboardType: TextInputType.number,
-                decoration: InputDecoration(labelText: t.dayInput),
+                decoration: const InputDecoration(errorMaxLines: 3),
                 validator: (v) {
                   final number = int.tryParse(v ?? '');
                   if (number == null || number < 0 || number > 36500) {
@@ -307,7 +318,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (!await load() || !mounted) return;
     if (!lib.contacts || !lib.folder) return notice(context, t.notReady);
     if (lib.changed) return notice(context, t.changed);
-    if (lib.days == 0 && lib.remove.isEmpty && lib.retain.isEmpty) {
+    if (lib.days == 0 &&
+        lib.effectiveRemove.isEmpty &&
+        lib.effectiveRetain.isEmpty) {
       return notice(context, t.noRule);
     }
     if (lib.data['interrupted'] == true) return notice(context, t.resumeBackup);
@@ -467,20 +480,31 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     action(
                       Icons.person_remove_outlined,
                       t.selected,
-                      t.peopleCount(lib.remove.length),
+                      lib.countLabel(t, GroupMode.remove),
                       () => this.people('remove'),
                     ),
                     action(
                       Icons.shield_outlined,
                       t.whitelist,
-                      t.peopleCount(lib.retain.length),
+                      lib.countLabel(t, GroupMode.retain),
                       () => this.people('retain'),
                     ),
                     for (final name in lib.groups.keys)
                       ListTile(
-                        leading: const Icon(Icons.group_outlined),
+                        leading: Icon(switch (lib.mode(name)) {
+                          GroupMode.none => Icons.group_outlined,
+                          GroupMode.retain => Icons.shield_outlined,
+                          GroupMode.remove => Icons.person_remove_outlined,
+                        }),
                         title: Text(name),
-                        subtitle: Text(t.peopleCount(lib.groups[name]!.length)),
+                        subtitle: Text(
+                          [
+                            t.peopleCount(lib.groups[name]!.length),
+                            lib.mode(name).label(t),
+                            if (lib.staleGroups.contains(name))
+                              t.staleGroupLabel,
+                          ].join(' · '),
+                        ),
                         onTap: () => this.people('group', name),
                         trailing: IconButton(
                           tooltip: t.forget,
@@ -493,7 +517,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                                   t.forget,
                                 ) &&
                                 mounted) {
-                              await updateGroups({...lib.groups}..remove(name));
+                              await editGroup(name);
                             }
                           },
                         ),
@@ -554,8 +578,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         }
         final p = people[i - 1];
         final tags = [
-          if (lib.retain.contains(p.key)) t.archive,
-          if (lib.remove.contains(p.key)) t.selected,
+          if (lib.effectiveRetain.contains(p.key)) t.archive,
+          if (lib.effectiveRemove.contains(p.key)) t.selected,
           for (final entry in lib.groups.entries)
             if (entry.value.contains(p.id)) entry.key,
         ];
@@ -564,7 +588,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             child: Text(p.name.characters.firstOrNull ?? '?'),
           ),
           title: Text(p.name),
-          subtitle: Text([p.numbers, ...tags].join(' · ')),
+          subtitle: p.numbers == p.name && tags.isEmpty
+              ? null
+              : Text([if (p.name != p.numbers) p.numbers, ...tags].join(' · ')),
         );
       },
     );
@@ -621,13 +647,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             action(
               Icons.shield_outlined,
               t.whitelist,
-              '${t.peopleCount(lib.retain.length)} · ${t.protectHint}',
+              '${lib.countLabel(t, GroupMode.retain)} · ${t.protectHint}',
               () => people('retain'),
             ),
             action(
               Icons.person_remove_outlined,
               t.selected,
-              '${t.peopleCount(lib.remove.length)} · ${t.selectHint}',
+              '${lib.countLabel(t, GroupMode.remove)} · ${t.selectHint}',
               () => people('remove'),
             ),
             action(

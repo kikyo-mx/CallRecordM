@@ -75,6 +75,48 @@ class RecordingRulesTest {
         assertTrue(runCatching { RecordingRules.compile("[") }.isFailure)
     }
 
+    private fun group(mode: String, vararg members: Person) = ContactGroup(
+        members.map { it.id }.toSet(), mode, members.map { it.selectionKey }.toSet(),
+    )
+
+    @Test fun groupOnlyPolicyEnablesCleanAndPreservesPersonalSettings() {
+        val personal = Policy()
+        val merged = personal.including(listOf(group("remove", anna), group("remove", anna, bob)))
+        assertTrue(merged.configured)
+        assertEquals(2, merged.remove.size)
+        assertEquals("delete", RecordingRules(people, merged).match(old, now).status)
+        assertFalse(personal.configured)
+        assertFalse(personal.including(listOf(ContactGroup(setOf("a")))).configured)
+    }
+
+    @Test fun retentionWinsAcrossGroupsAndIndividualRulesInEitherOrder() {
+        val keep = group("retain", anna)
+        val remove = group("remove", anna, bob)
+        val personal = Policy(selected, setOf(bob.selectionKey), 1)
+        val combined = personal.including(listOf(keep, remove))
+        assertEquals(combined, personal.including(listOf(remove, keep)))
+        assertTrue(combined.remove.isEmpty())
+        assertEquals(2, combined.retain.size)
+        assertEquals("archive", RecordingRules(people, combined).match(old, now).status)
+        assertEquals("delete", RecordingRules(people, personal.including(listOf(remove))).match(old, now).status)
+    }
+
+    @Test fun removingMemberDropsOnlyTheirGroupRule() {
+        val direct = Policy(retain = selected)
+        val revised = direct.including(listOf(group("remove", bob)))
+        assertEquals(selected, revised.retain)
+        assertEquals(setOf(bob.selectionKey), revised.remove)
+        assertEquals(direct, direct.including(emptyList()))
+    }
+
+    @Test fun staleGroupProtectionBlocksExpiryAndDeletion() {
+        val policy = Policy(days = 1).including(listOf(group("retain", bob), group("remove", anna)))
+        val changed = listOf(anna, bob.copy(numbers = setOf("61001")))
+        assertFalse(policy.valid(changed))
+        assertFalse(RecordingRules(changed, policy).match(old, now).actionable)
+        assertFalse(policy.valid(listOf(anna)))
+    }
+
     @Test fun archiveCanNeverBeARoot() {
         assertFalse(validDirectory("primary:"))
         assertFalse(validDirectory("primary:audio/永久保留"))

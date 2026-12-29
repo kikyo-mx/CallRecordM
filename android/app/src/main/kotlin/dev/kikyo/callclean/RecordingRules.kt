@@ -37,11 +37,34 @@ data class AudioFile(
 const val MIUI_PATTERN = """^(?:(.*?)[(（])?(\+?[0-9 -]+)[)）]?_(\d{14})$"""
 const val DAY = 86_400_000L
 
+data class ContactGroup(
+    val ids: Set<String>,
+    val mode: String = "none",
+    val keys: Set<String> = emptySet(),
+) {
+    init {
+        require(mode in setOf("none", "retain", "remove"))
+        require(if (mode == "none") keys.isEmpty() else keys.size == ids.size)
+    }
+}
+
 data class Policy(
     val remove: Set<String> = emptySet(),
     val retain: Set<String> = emptySet(),
     val days: Int = 0,
 ) {
+    fun including(groups: Collection<ContactGroup>): Policy {
+        val protected = retain.toMutableSet()
+        val discarded = remove.toMutableSet()
+        for (group in groups) {
+            when (group.mode) {
+                "retain" -> protected.addAll(group.keys)
+                "remove" -> discarded.addAll(group.keys)
+            }
+        }
+        return copy(remove = discarded - protected, retain = protected)
+    }
+
     val configured get() = days > 0 || remove.isNotEmpty() || retain.isNotEmpty()
     fun valid(people: List<Person>): Boolean =
         people.map { it.selectionKey }.toSet().containsAll(remove + retain)
